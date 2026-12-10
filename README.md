@@ -1,3 +1,134 @@
 # github-runner-benchmark
 
-The same GitHub Actions jobs on boat, Quiet Robot Sandboxes runners and GitHub-hosted runners.
+The same GitHub Actions jobs, run on three kinds of runner, timed and priced the same way:
+
+- **boat** (`runs-on: boat`, `boat-small`), boat.dev's managed runners.
+- **Quiet Robot Sandboxes** (`runs-on: quietrobot-*`), our runners, in the internal org.
+- **GitHub-hosted** (`ubuntu-latest`), the baseline.
+
+Early results: read the method notes before quoting a number. Costs other than our own job
+history are list-price estimates until checked against each provider's bill.
+
+## Latest numbers
+
+Rewritten by every run from `results/runs/`. Full tables: [results/SUMMARY.md](results/SUMMARY.md),
+newest run only: [results/LATEST.md](results/LATEST.md).
+
+<!-- results:start -->
+No runs yet.
+<!-- results:end -->
+
+## Runners and sizes
+
+Each size pair asks for the same vCPU count and memory where the providers sell it.
+
+**boat is not in the default runs yet.** boat refuses every CI job without its $20 a month plan
+("CI on Boat VMs needs the $20/month plan or higher", smoke run 48472277724, 2026-12-10), and we
+haven't started one. Its app is installed here, so adding `boat-small,boat` to `runners` is all it
+takes once the plan is on.
+
+| Label | Provider | vCPU | Memory | List price / min | Billing |
+|---|---|---|---|---|---|
+| `ubuntu-latest` | GitHub | 2 | 8 GB (private repo) | $0.006 | rounded up to a whole minute, job start to end |
+| `boat-small` | boat | 2 | 4 GB | $0.00175 | per second, sandbox create to delete, start free |
+| `quietrobot-2cpu` | Quiet Robot, Standard | 2 | 4 GB | $0.0015 | per second, sandbox start to destroy (boot included) |
+| `boat` | boat | 4 | 8 GB | $0.0035 | as above |
+| `quietrobot-4cpu` | Quiet Robot, Standard | 4 | 8 GB | $0.003 | as above |
+| `quietrobot-performance-4cpu` | Quiet Robot, Performance | 4 | 16 GB | $0.0072 | as above |
+
+Sources and dates are in [prices.json](prices.json). GitHub's 4-core runner needs a larger-runner
+setup on the org, so the 4 vCPU tier has no GitHub row unless you add one (any label works in
+`runners`). Performance has 16 GB, twice boat's 8: it is there to show what dedicated CPUs buy,
+not as the like-for-like row. Like-for-like is `boat-small` vs `quietrobot-2cpu` and `boat` vs
+`quietrobot-4cpu`.
+
+## Suites
+
+| Suite | What it runs | What it shows |
+|---|---|---|
+| `noop` | one `true` | wait to start and the smallest bill a job can have |
+| `small-test` | clone Express 5.1.0, `npm ci` from a pinned lockfile, `npm test` (1,234 tests) | a typical small PR check, where start and install dominate |
+| `build` | clone TypeScript 5.7.3, `npm ci`, `npx hereby local`, with `~/.npm` in `actions/cache` | a real build; cold cache on a label's first run, warm after |
+| `v8-tooling` | V8 Web Tooling Benchmark 0.5.3 on Node 22.23.1, 3 passes | raw CPU, the test StarSling's board reports (geometric mean, runs/s) |
+| `docker` | `docker pull node:22-bookworm-slim`, `docker build --no-cache` of a small app | whether Docker works and how fast; "unsupported" where it doesn't |
+
+All code is pinned (tags, lockfiles, Node version), so a difference between rows is the runner.
+
+## What is measured
+
+Per job, from GitHub's API and the job's own timings:
+
+- **Wait to start**: queued (`created_at`) to a runner taking the job (`started_at`). The start a
+  developer waits through. For us it includes booting the sandbox, for boat its VM start, for
+  GitHub its own pool.
+- **Job run**: `started_at` to `completed_at`. What GitHub bills, rounded up.
+- **Queued to done**: the whole wait for a developer.
+- **Our timed work**: the suite itself, timed inside the job (`scripts/step.sh`), with each step
+  (`clone`, `install`, `build`, `test`, each V8 pass) kept separately in `results/runs/`.
+- **Machine seen**: `nproc`, memory, CPU model, OS, Docker and `/dev/kvm`, and round trips to
+  api.github.com and registry.npmjs.org (`scripts/sysinfo.sh`), so a row is read against what it
+  actually ran on.
+- **Cost per job**:
+  - Quiet Robot: the real bill from our job history (`GET /api/v1/github-runners/jobs`, `costUsd`,
+    `billedSec`) when the secret `QR_RUNNERS_API_KEY` is set; else list price from queued to done,
+    marked as an estimate.
+  - boat: list price per second over the job's run, start free, as boat's docs say. An estimate
+    until checked against boat's billing page (see below).
+  - GitHub: list price, run time rounded up to a whole minute.
+
+  Each job records which of these it used (`cost_source`).
+
+Tables show the median and the spread: 10th to 90th percentile from 5 jobs up, else lowest to
+highest. Failed jobs are counted, not timed.
+
+## Method notes (read before quoting a number)
+
+1. **Same job, same size.** Each suite is the same script on every runner. Compare within a size
+   pair. Never put Standard next to boat or GitHub without saying Standard CPUs are shared.
+2. **Many runs, many hours.** One run is one sample per runner and suite. Run it at different times
+   of day (or turn on the schedule) before quoting a median; the summary lists the UTC hours seen.
+3. **Region.** boat runs in Europe only; GitHub picks its own region; our pool runs in US-Virginia.
+   Network-heavy steps (clone, install, docker pull) depend on that. CPU-only numbers (`v8-tooling`,
+   the `build` step) depend on it least.
+4. **Bursts.** All jobs of a run are queued at once. boat's $20 plan allows 12 starts a minute;
+   a run with more boat jobs than that measures boat's queue, not its start. The default run has
+   10 boat jobs when boat is included. Don't raise `trials` for boat-heavy comparisons; dispatch more runs instead.
+5. **Cold vs warm.** `build` shows cache cold vs warm. Start cold vs warm: the first run after an
+   idle hour shows a cold start; the scheduled runs give that spread.
+6. **Costs are list prices** except our job history. Check boat's billing page after a run before
+   using its cost: its docs give no rounding rule and say only that starting a job is free.
+7. **Our pool's runner cap.** The pool that serves this repository starts at most `max_runners`
+   sandboxes at once (5 on 2026-12-10). A run with more Quiet Robot jobs than that measures the
+   cap, not our start: raise the cap for the benchmark, or send fewer of our jobs per run.
+8. **Our side runs in the internal org** (Quiet Robot Internal), never a customer or test account.
+
+## Running it
+
+- **By hand**: Actions → Runner benchmark → Run workflow. Inputs: `runners`, `suites`, `trials`
+  (1 to 5), `cache_salt` (change it to force a cold npm cache), `note`, `commit_results`.
+- **By push**: edit `run.env` on a `run/**` branch and push. Results are committed to that branch.
+- **On a schedule**: set the repository variable `BENCH_SCHEDULE` to `on`; a run starts every 6
+  hours (the default runners, all suites, 1 trial). Each run costs a few cents on boat and GitHub minutes
+  on the org.
+
+Results land in `results/runs/<UTC time>-<run id>-<attempt>.json`, then `scripts/summarize.py`
+rewrites `results/summary.json`, `results/SUMMARY.md`, `results/LATEST.md` and the table above.
+Re-run it locally after deleting a bad run file: `python3 scripts/summarize.py --runs results/runs --out results --readme README.md`.
+
+## Setup
+
+- **boat**: the boat CI GitHub App installed on this repository, on a boat plan of $20 a month or
+  more (CI is refused on the trial). `boat` and `boat-large` need no other setting.
+- **Quiet Robot**: the `quiet-robot-runners` app is on every Quiet-Robot repository; the pool is in
+  the internal org. For real per-job costs, add the secret `QR_RUNNERS_API_KEY`: an API key of the
+  internal org (read scope). Without it costs are list-price estimates.
+- **GitHub**: nothing; `ubuntu-latest` minutes bill to the Quiet-Robot org.
+
+## Files
+
+- `.github/workflows/benchmark.yml`: plan → bench matrix → collect and commit.
+- `suites/*.sh`: the jobs. `suites/pins/` and `suites/docker/`: the pinned lockfiles and Dockerfile.
+- `scripts/step.sh`, `scripts/sysinfo.sh`: timing and machine facts inside a job.
+- `scripts/plan.py`, `scripts/collect.py`, `scripts/summarize.py`: the matrix, the join with
+  GitHub's API, our job history and prices, and the tables.
+- `prices.json`: list prices with their source and the date read.
