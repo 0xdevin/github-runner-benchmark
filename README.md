@@ -6,8 +6,8 @@ The same GitHub Actions jobs, run on three kinds of runner, timed and priced the
 - **Quiet Robot Sandboxes** (`runs-on: quietrobot-*`), our runners, in the internal org.
 - **GitHub-hosted** (`ubuntu-latest`), the baseline.
 
-Internal. Numbers here are not for outside use until the method notes below hold for them and
-someone has checked them against each provider's bill.
+Early results: read the method notes before quoting a number. Costs other than our own job
+history are list-price estimates until checked against each provider's bill.
 
 ## Latest numbers
 
