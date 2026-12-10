@@ -165,8 +165,6 @@ def main():
     last = runs[-1]
     latest = ["# Latest run", "", f"[Run {last['run_id']}]({last['url']}), {last['started_at'][:16]}Z, {last['event']}"
               + (f", note: {last['note']}" if last.get("note") else "") + "."]
-    if last.get("quietrobot_cost_note"):
-        latest.append(f"Quiet Robot cost: {last['quietrobot_cost_note']}.")
     latest.append("")
     latest += table(summarize(last["jobs"]), "This run")
     (out / "LATEST.md").write_text("\n".join(latest) + "\n")

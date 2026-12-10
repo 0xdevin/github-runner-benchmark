@@ -6,8 +6,13 @@ The same GitHub Actions jobs, run on three kinds of runner, timed and priced the
 - **Quiet Robot Sandboxes** (`runs-on: quietrobot-*`), our runners, in the internal org.
 - **GitHub-hosted** (`ubuntu-latest`), the baseline.
 
-Early results: read the method notes before quoting a number. Costs other than our own job
-history are list-price estimates until checked against each provider's bill.
+It reads no API key or secret from any provider: timings come from GitHub's own job
+data (read with the workflow's `GITHUB_TOKEN`) and costs from each provider's published price and
+billing rule in [prices.json](prices.json). Fork it, add your own labels, and you get the same
+numbers for the same jobs.
+
+Early results: read the method notes before quoting a number. Every cost is a list-price estimate
+until checked against the provider's bill.
 
 ## Latest numbers
 
@@ -68,15 +73,16 @@ Per job, from GitHub's API and the job's own timings:
 - **Machine seen**: `nproc`, memory, CPU model, OS, Docker and `/dev/kvm`, and round trips to
   api.github.com and registry.npmjs.org (`scripts/sysinfo.sh`), so a row is read against what it
   actually ran on.
-- **Cost per job**:
-  - Quiet Robot: the real bill from our job history (`GET /api/v1/github-runners/jobs`, `costUsd`,
-    `billedSec`) when the secret `QR_RUNNERS_API_KEY` is set; else list price from queued to done,
-    marked as an estimate.
-  - boat: list price per second over the job's run, start free, as boat's docs say. An estimate
-    until checked against boat's billing page (see below).
-  - GitHub: list price, run time rounded up to a whole minute.
+- **Cost per job**: the label's published price per minute (`usd_per_min` in `prices.json`) times
+  its billed time, worked out from GitHub's timestamps by the label's billing rule:
+  - `bills_from`: `started` bills from a runner taking the job (GitHub; boat, whose start is free);
+    `queued` bills from the job being queued, the nearest public stand-in for a runner billed from
+    its machine's start, boot included (Quiet Robot).
+  - `round_up_sec`: 60 for GitHub's whole minutes, 1 for per-second billing.
+  - `minimum_sec`: the smallest bill, where a provider publishes one.
 
-  Each job records which of these it used (`cost_source`).
+  Each job records how it was priced (`cost_source`). These are estimates: check a provider's
+  billing page after a run before quoting its cost.
 
 Tables show the median and the spread: 10th to 90th percentile from 5 jobs up, else lowest to
 highest. Failed jobs are counted, not timed.
@@ -95,8 +101,10 @@ highest. Failed jobs are counted, not timed.
    10 boat jobs when boat is included. Don't raise `trials` for boat-heavy comparisons; dispatch more runs instead.
 5. **Cold vs warm.** `build` shows cache cold vs warm. Start cold vs warm: the first run after an
    idle hour shows a cold start; the scheduled runs give that spread.
-6. **Costs are list prices** except our job history. Check boat's billing page after a run before
-   using its cost: its docs give no rounding rule and say only that starting a job is free.
+6. **Costs are list prices** applied to GitHub's timestamps. Check each provider's billing page
+   after a run before using its cost: boat's docs give no rounding rule and say only that starting
+   a job is free, and a runner that bills from its machine's start may have started a little before
+   GitHub queued the job.
 7. **Our pool's runner cap.** The pool that serves this repository starts at most `max_runners`
    sandboxes at once (5 on 2026-12-10). A run with more Quiet Robot jobs than that measures the
    cap, not our start: raise the cap for the benchmark, or send fewer of our jobs per run.
@@ -119,10 +127,14 @@ Re-run it locally after deleting a bad run file: `python3 scripts/summarize.py -
 
 - **boat**: the boat CI GitHub App installed on this repository, on a boat plan of $20 a month or
   more (CI is refused on the trial). `boat` and `boat-large` need no other setting.
-- **Quiet Robot**: the `quiet-robot-runners` app is on every Quiet-Robot repository; the pool is in
-  the internal org. For real per-job costs, add the secret `QR_RUNNERS_API_KEY`: an API key of the
-  internal org (read scope). Without it costs are list-price estimates.
-- **GitHub**: nothing; `ubuntu-latest` minutes bill to the Quiet-Robot org.
+- **Quiet Robot**: the Quiet Robot runners GitHub App installed on the repository, with a runner
+  pool that serves it. No key is needed here.
+- **GitHub**: nothing; `ubuntu-latest` minutes bill to the repository's owner.
+- **Any other provider**: install its runner app, add its label to `runners` and a line for it in
+  `prices.json` with its published price and billing rule.
+
+No secret is read anywhere in the workflow. Pull requests from forks don't start it (it runs only
+by hand, on a push to a `run/**` branch, or on the schedule).
 
 ## Files
 
@@ -130,5 +142,5 @@ Re-run it locally after deleting a bad run file: `python3 scripts/summarize.py -
 - `suites/*.sh`: the jobs. `suites/pins/` and `suites/docker/`: the pinned lockfiles and Dockerfile.
 - `scripts/step.sh`, `scripts/sysinfo.sh`: timing and machine facts inside a job.
 - `scripts/plan.py`, `scripts/collect.py`, `scripts/summarize.py`: the matrix, the join with
-  GitHub's API, our job history and prices, and the tables.
+  GitHub's API and prices, and the tables.
 - `prices.json`: list prices with their source and the date read.

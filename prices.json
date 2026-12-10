@@ -1,45 +1,66 @@
 {
-  "_note": "List prices per minute for each runs-on label in the default matrix. Used only when a provider gives no per-job bill. Re-read the sources before quoting a number outside the company.",
+  "_note": "Published list price per minute and billing rule for each runs-on label. scripts/collect.py prices every job from these and GitHub's own job timestamps, nothing else. bills_from: 'started' (a runner took the job) or 'queued' (the job was queued, standing in for a machine billed from its own start). round_up_sec: billed time is rounded up to a multiple of it. minimum_sec: smallest billed time, if published. Add any label you run; re-read the sources before quoting a number.",
   "labels": {
     "ubuntu-latest": {
       "provider": "github",
-      "vcpu": 2, "memory_gb": 8,
+      "vcpu": 2,
+      "memory_gb": 8,
       "usd_per_min": 0.006,
+      "bills_from": "started",
+      "round_up_sec": 60,
       "billing": "per job, rounded up to a whole minute, from job start to end; queue and boot are free",
       "source": "docs.github.com Actions runner pricing, Linux 2-core x64, private repositories (read 2026-12-10)"
     },
     "boat-small": {
       "provider": "boat",
-      "vcpu": 2, "memory_gb": 4,
+      "vcpu": 2,
+      "memory_gb": 4,
       "usd_per_min": 0.00175,
+      "bills_from": "started",
+      "round_up_sec": 1,
       "billing": "per second from sandbox create to delete; the job's start is free (no rounding rule published)",
       "source": "docs.boat.dev/ci (read 2026-12-10)"
     },
     "boat": {
       "provider": "boat",
-      "vcpu": 4, "memory_gb": 8,
+      "vcpu": 4,
+      "memory_gb": 8,
       "usd_per_min": 0.0035,
+      "bills_from": "started",
+      "round_up_sec": 1,
       "billing": "per second from sandbox create to delete; the job's start is free (no rounding rule published)",
       "source": "docs.boat.dev/ci (read 2026-12-10)"
     },
     "quietrobot-2cpu": {
       "provider": "quietrobot",
-      "vcpu": 2, "memory_gb": 4, "cpu_class": "standard",
+      "vcpu": 2,
+      "memory_gb": 4,
+      "cpu_class": "standard",
       "usd_per_min": 0.0015,
+      "bills_from": "queued",
+      "round_up_sec": 1,
       "billing": "per second from sandbox start to destroy (includes boot and the wait for GitHub to hand over the job)",
       "source": "quietrobot.ai/pricing, Standard $0.025 per vCPU-hour + $0.01 per GB-hour (read 2026-12-10)"
     },
     "quietrobot-4cpu": {
       "provider": "quietrobot",
-      "vcpu": 4, "memory_gb": 8, "cpu_class": "standard",
+      "vcpu": 4,
+      "memory_gb": 8,
+      "cpu_class": "standard",
       "usd_per_min": 0.003,
+      "bills_from": "queued",
+      "round_up_sec": 1,
       "billing": "per second from sandbox start to destroy (includes boot and the wait for GitHub to hand over the job)",
       "source": "quietrobot.ai/pricing, Standard (read 2026-12-10)"
     },
     "quietrobot-performance-4cpu": {
       "provider": "quietrobot",
-      "vcpu": 4, "memory_gb": 16, "cpu_class": "performance",
+      "vcpu": 4,
+      "memory_gb": 16,
+      "cpu_class": "performance",
       "usd_per_min": 0.0072,
+      "bills_from": "queued",
+      "round_up_sec": 1,
       "billing": "per second from sandbox start to destroy (includes boot and the wait for GitHub to hand over the job)",
       "source": "quietrobot.ai/pricing, Performance $0.05 per vCPU-hour + $0.0145 per GB-hour (read 2026-12-10)"
     }

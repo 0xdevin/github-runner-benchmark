@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Joins one workflow run's bench jobs with what each runner reported and what each job cost.
 
-Sources, per job:
-  GitHub Actions API      created_at (queued), started_at (a runner took it), completed_at
+Sources, per job, all of them public or the workflow's own:
+  GitHub Actions API      created_at (queued), started_at (a runner took it), completed_at,
+                          read with the workflow's own GITHUB_TOKEN
   the job's own artifact  meta.json, system.json, steps.jsonl, score.json
-  Quiet Robot job history GET /api/v1/github-runners/jobs: billedSec and costUsd, the real bill
-                          (only with QR_API_KEY, a key of the internal org that owns the runner pool)
-  prices.json             list prices, for GitHub (rounded up to a minute) and boat (per second, start free)
+  prices.json             each label's published price per minute and billing rule
+
+No provider account, API key or secret is read: every cost is the published price applied to
+GitHub's own timestamps, so anyone can fork this and get the same numbers for the same jobs.
 
 Writes results/runs/<when>-<run id>-<attempt>.json. Standard library only.
 """
@@ -16,7 +18,6 @@ import json
 import math
 import os
 import re
-import time
 import urllib.request
 from pathlib import Path
 
@@ -48,31 +49,6 @@ def github_jobs(repo, run_id, attempt):
         if len(data.get("jobs", [])) < 100:
             return jobs
         page += 1
-
-
-def quietrobot_jobs(repo, want_ids):
-    """Our job rows for this repo, waiting up to 3 minutes for every wanted job to have its cost."""
-    key, base = os.environ.get("QR_API_KEY"), os.environ.get("QR_API_URL", "https://api.quietrobot.ai")
-    if not key or not want_ids:
-        return {}, ("no QR_API_KEY: costs are list-price estimates" if want_ids else None)
-    headers = {"Authorization": f"Bearer {key}", "Accept": "application/json"}
-    rows = {}
-    for _ in range(18):
-        try:
-            data = get_json(f"{base}/api/v1/github-runners/jobs?repo={repo}&limit=200", headers)
-        except Exception as e:  # the benchmark still reports timings without the bill
-            return rows, f"job history unavailable: {type(e).__name__}"
-        rows = {}
-        for j in data.get("jobs", []):
-            # A runner may pick up a different queued job than the one it was started for;
-            # ranJobId is the job that actually ran on that sandbox and was billed.
-            gid = j.get("ranJobId") or j.get("githubJobId")
-            if gid is not None:
-                rows[int(gid)] = j
-        if all(i in rows and rows[i].get("costUsd") is not None for i in want_ids):
-            return rows, None
-        time.sleep(10)
-    return rows, "some jobs had no cost after 3 minutes"
 
 
 def read_artifacts(folder):
@@ -108,23 +84,27 @@ def provider_of(label, prices):
     return "github"
 
 
-def cost_of(job, price, qr_row):
-    """(usd, billed_seconds, source). None when nothing is known."""
+def cost_of(job, price):
+    """(usd, billed_seconds, source) from the label's published price and billing rule.
+
+    prices.json gives each label:
+      bills_from     "started": from a runner taking the job (GitHub, boat: the start is free)
+                     "queued":  from the job being queued, the closest public stand-in for a
+                                runner that bills from its machine's start (boot included)
+      round_up_sec   billed time is rounded up to a multiple of this (60 for GitHub, 1 for per second)
+      minimum_sec    smallest billed time, if the provider publishes one (default 0)
+    """
     run_s, wait_s = job["run_s"], job["wait_s"]
-    prov = job["provider"]
-    if prov == "quietrobot" and qr_row and qr_row.get("costUsd") is not None:
-        return qr_row["costUsd"], qr_row.get("billedSec"), "quietrobot job history (billed)"
     if not price or run_s is None:
         return None, None, "no price for this label"
-    per_min = price["usd_per_min"]
-    if prov == "github":
-        billed = math.ceil(run_s / 60) * 60
-        return round(billed / 60 * per_min, 6), billed, "github list price, rounded up to a minute"
-    if prov == "boat":
-        return round(run_s / 60 * per_min, 6), run_s, "boat list price per second, start free (estimate until checked against boat's bill)"
-    # Ours without job history: we bill from sandbox start, which is about when the job was queued.
-    billed = run_s + (wait_s or 0)
-    return round(billed / 60 * per_min, 6), billed, "quietrobot list price estimate (queued to done)"
+    rule = price.get("bills_from", "started")
+    seconds = run_s + (wait_s or 0) if rule == "queued" else run_s
+    step = price.get("round_up_sec", 1) or 1
+    billed = max(math.ceil(seconds / step) * step, price.get("minimum_sec", 0))
+    usd = round(billed / 60 * price["usd_per_min"], 6)
+    span = "queued to done" if rule == "queued" else "job start to end"
+    unit = "a whole minute" if step == 60 else ("a second" if step == 1 else f"{step} s")
+    return usd, billed, f"{price['provider']} list price, {span}, rounded up to {unit}"
 
 
 def main():
@@ -140,9 +120,6 @@ def main():
     prices = json.loads((ROOT / "prices.json").read_text())["labels"]
     artifacts = read_artifacts(a.artifacts)
     gh = [j for j in github_jobs(a.repo, a.run_id, a.attempt) if JOB_NAME.match(j["name"])]
-
-    want = [j["id"] for j in gh if provider_of(JOB_NAME.match(j["name"])["runner"], prices) == "quietrobot"]
-    qr_rows, qr_note = quietrobot_jobs(a.repo, want)
 
     jobs = []
     for j in gh:
@@ -178,10 +155,7 @@ def main():
             "score": art.get("score"),
             "system": art.get("system"),
         }
-        qr = qr_rows.get(j["id"])
-        if qr:
-            job["quietrobot"] = {k: qr.get(k) for k in ("id", "cpuClass", "cpus", "memoryMb", "waitSec", "billedSec", "costUsd", "githubUsd", "status")}
-        job["cost_usd"], job["billed_s"], job["cost_source"] = cost_of(job, prices.get(label), qr)
+        job["cost_usd"], job["billed_s"], job["cost_source"] = cost_of(job, prices.get(label))
         jobs.append(job)
 
     now = dt.datetime.now(dt.timezone.utc)
@@ -194,14 +168,13 @@ def main():
         "started_at": first.isoformat().replace("+00:00", "Z"),
         "hour_utc": first.hour,
         "url": f"https://github.com/{a.repo}/actions/runs/{a.run_id}",
-        "quietrobot_cost_note": qr_note,
         "jobs": sorted(jobs, key=lambda x: (x["suite"], x["runner"], x["trial"])),
     }
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{first.strftime('%Y-%m-%dT%H%MZ')}-{a.run_id}-{a.attempt}.json"
     path.write_text(json.dumps(run, indent=2) + "\n")
-    print(f"{len(jobs)} jobs -> {path}" + (f" ({qr_note})" if qr_note else ""))
+    print(f"{len(jobs)} jobs -> {path}")
 
 
 if __name__ == "__main__":
