@@ -1,0 +1,178 @@
+name: Runner benchmark
+
+# The same jobs on boat, Quiet Robot Sandboxes runners and GitHub-hosted runners.
+# Started by hand (Actions > Runner benchmark > Run workflow), by pushing to a
+# run/** branch (settings in run.env), or every 6 hours when the repository
+# variable BENCH_SCHEDULE is "on". Results are committed to results/.
+on:
+  workflow_dispatch:
+    inputs:
+      runners:
+        description: "runs-on labels, comma separated (empty = all six in README)"
+        default: ""
+      suites:
+        description: "noop, small-test, build, v8-tooling, docker (empty = all)"
+        default: ""
+      trials:
+        description: "Jobs per runner and suite in this run (1 to 5)"
+        default: "1"
+      cache_salt:
+        description: "Change to start the build suite's npm cache cold"
+        default: "1"
+      note:
+        description: "Free text kept with the results"
+        default: ""
+      commit_results:
+        description: "Commit the results to this branch"
+        type: boolean
+        default: true
+  push:
+    branches: ["run/**"]
+    paths: ["run.env"]
+  schedule:
+    - cron: "17 */6 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-benchmark-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.event_name != 'schedule' || vars.BENCH_SCHEDULE == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          IN_RUNNERS: ${{ inputs.runners }}
+          IN_SUITES: ${{ inputs.suites }}
+          IN_TRIALS: ${{ inputs.trials }}
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            set -a; . ./run.env; set +a
+          else
+            RUNNERS="$IN_RUNNERS" SUITES="$IN_SUITES" TRIALS="$IN_TRIALS"
+            export RUNNERS SUITES TRIALS
+          fi
+          python3 scripts/plan.py
+
+  bench:
+    needs: plan
+    name: ${{ matrix.runner }} / ${{ matrix.suite }} / ${{ matrix.trial }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Mark the first step
+        run: |
+          echo "BENCH_OUT=$RUNNER_TEMP/bench" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/bench"
+          date -u +%Y-%m-%dT%H:%M:%S.%3NZ > "$RUNNER_TEMP/bench/first-step-at"
+
+      - uses: actions/checkout@v4
+
+      - name: Node 22.23.1 (StarSling's pin)
+        if: matrix.suite != 'noop' && matrix.suite != 'docker'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22.23.1
+
+      - name: What this runner is
+        run: scripts/sysinfo.sh
+
+      - name: npm cache for the build suite
+        id: cache
+        if: matrix.suite == 'build'
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-ts-5.7.3-${{ matrix.runner }}-${{ inputs.cache_salt || '1' }}
+
+      - name: Run ${{ matrix.suite }}
+        id: suite
+        run: scripts/step.sh total bash suites/${{ matrix.suite }}.sh
+
+      - name: Write meta.json
+        if: always()
+        env:
+          RUNNER_LABEL: ${{ matrix.runner }}
+          SUITE: ${{ matrix.suite }}
+          TRIAL: ${{ matrix.trial }}
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          OUTCOME: ${{ steps.suite.outcome }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          out = os.environ["BENCH_OUT"]
+          json.dump({
+            "runner": os.environ["RUNNER_LABEL"],
+            "suite": os.environ["SUITE"],
+            "trial": int(os.environ["TRIAL"]),
+            "job_name": f'{os.environ["RUNNER_LABEL"]} / {os.environ["SUITE"]} / {os.environ["TRIAL"]}',
+            "cache_hit": {"true": True, "false": False}.get(os.environ.get("CACHE_HIT", ""), None),
+            "outcome": os.environ.get("OUTCOME") or "skipped",
+            "first_step_at": open(os.path.join(out, "first-step-at")).read().strip(),
+          }, open(os.path.join(out, "meta.json"), "w"), indent=2)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ strategy.job-index }}
+          path: ${{ env.BENCH_OUT }}
+          retention-days: 30
+
+  collect:
+    needs: [plan, bench]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: .bench
+      - name: Collect timings and costs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QR_API_KEY: ${{ secrets.QR_RUNNERS_API_KEY }}
+          QR_API_URL: ${{ vars.QR_API_URL || 'https://api.quietrobot.ai' }}
+          NOTE: ${{ inputs.note }}
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            NOTE="$(. ./run.env; echo "${NOTE:-}")"; export NOTE
+          fi
+          python3 scripts/collect.py \
+            --repo "${{ github.repository }}" \
+            --run-id "${{ github.run_id }}" \
+            --attempt "${{ github.run_attempt }}" \
+            --event "${{ github.event_name }}" \
+            --artifacts .bench \
+            --out results/runs
+          python3 scripts/summarize.py --runs results/runs --out results --readme README.md
+          cat results/LATEST.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Commit results
+        if: github.event_name != 'workflow_dispatch' || inputs.commit_results
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add results README.md
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Results of run ${{ github.run_id }}"
+          for i in 1 2 3 4; do
+            git pull -q --rebase origin "${{ github.ref_name }}" && git push -q origin "HEAD:${{ github.ref_name }}" && exit 0
+            sleep $((i * 5))
+          done
+          exit 1
