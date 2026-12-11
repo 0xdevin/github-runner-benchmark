@@ -9,7 +9,7 @@ jobs:
   probe:
     strategy:
       matrix:
-        runs_on: [quietrobot-slim, quietrobot]
+        runs_on: [quietrobot, quietrobot-4cpu, quietrobot-performance, quietrobot-performance-4cpu]
     runs-on: ${{ matrix.runs_on }}
     steps:
       - name: Runner start log
