@@ -1,0 +1,57 @@
+name: Standard throttle probe
+
+# Why Standard runners slow down mid-job: a 10-minute all-core burn with the CPU, steal, pressure
+# and dirty memory sampled every 5 s, and direct and buffered disk writes. Started by pushing this branch.
+on:
+  push:
+    branches: ["run/standard-throttle"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.label }} (${{ matrix.n }})
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { label: quietrobot-4cpu, n: 1 }
+          - { label: quietrobot-4cpu, n: 2 }
+          - { label: quietrobot-2cpu, n: 1 }
+          - { label: quietrobot-8cpu, n: 1 }
+          - { label: quietrobot-performance-4cpu, n: 1 }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Machine
+        run: |
+          echo "nproc=$(nproc) online=$(cat /sys/devices/system/cpu/online)"
+          grep -m1 "model name" /proc/cpuinfo
+          cat /sys/fs/cgroup/cpu.max 2>/dev/null || true
+          free -m; df -h "$RUNNER_TEMP"; uptime
+      - name: Sampler
+        run: |
+          mkdir -p out
+          nohup bash probe/sampler.sh "$PWD/out/samples.txt" >/dev/null 2>&1 &
+          echo $! > out/sampler.pid
+      - name: Disk, 1 GiB direct then buffered with sync
+        run: |
+          f="$RUNNER_TEMP/dd.dat"
+          { dd if=/dev/zero of="$f" bs=1M count=1024 oflag=direct 2>&1 | tail -1; rm -f "$f"
+            s=$(date +%s.%N); dd if=/dev/zero of="$f" bs=1M count=1024 2>&1 | tail -1; sync
+            echo "buffered+sync $(echo "$(date +%s.%N) - $s" | bc) s"; rm -f "$f"; } 2>&1 | tee out/disk.txt
+      - name: Burn every CPU for 10 minutes
+        run: python3 probe/burn.py 600 "$(nproc)" | tee out/burn.txt
+      - name: Summary
+        if: always()
+        run: |
+          kill "$(cat out/sampler.pid)" 2>/dev/null || true
+          python3 probe/steal.py out/samples.txt | tee out/steal.csv
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: throttle-${{ matrix.label }}-${{ matrix.n }}
+          path: out/
