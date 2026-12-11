@@ -1,0 +1,130 @@
+{
+  "_compliance": "SOC 2 and ISO 27001 as each provider states on its own site; providers left out make no claim we could find.",
+  "compliance": {
+    "archil": {
+      "soc2": "Type II",
+      "source": "https://archil.com/"
+    },
+    "avrea": {
+      "soc2": "Type II",
+      "iso27001": true,
+      "source": "https://avrea.com/trust-security"
+    },
+    "beam": {
+      "soc2": "Type II",
+      "source": "https://docs.beam.cloud/v2/security/security"
+    },
+    "bitrise": {
+      "soc2": "Type II",
+      "source": "https://bitrise.io/security"
+    },
+    "blacksmith": {
+      "soc2": "Type II",
+      "source": "https://www.blacksmith.sh/security"
+    },
+    "boat": {
+      "soc2": "In progress",
+      "source": "https://docs.boat.dev/compliance"
+    },
+    "buildkite": {
+      "soc2": "Type II",
+      "source": "https://buildkite.com/about/security/"
+    },
+    "celesto": {
+      "soc2": "In progress",
+      "note": "ISO 27001 is also in progress.",
+      "source": "https://trust.celesto.ai/"
+    },
+    "circleci": {
+      "soc2": "Type II",
+      "source": "https://circleci.com/security/"
+    },
+    "depot": {
+      "soc2": "Type II",
+      "source": "https://depot.dev/security"
+    },
+    "github": {
+      "soc2": "Type II",
+      "iso27001": true,
+      "source": "https://docs.github.com/en/enterprise-cloud@latest/admin/overview/accessing-compliance-reports-for-your-enterprise"
+    },
+    "groundbox": {
+      "soc2": "In progress",
+      "note": "Working towards SOC 2 Type II; GDPR is also in progress.",
+      "source": "https://trust.groundbox.dev/"
+    },
+    "heaven": {
+      "soc2": "In progress",
+      "source": "https://heaven.dev/"
+    },
+    "luxor": {
+      "soc2": "In progress",
+      "note": "Its parent company, Luxor Technology, has a SOC 2 Type II report.",
+      "source": "https://luxor.ai/company/security"
+    },
+    "monkci": {
+      "soc2": "Type I",
+      "iso27001": true,
+      "source": "https://monkci.com/docs/faq"
+    },
+    "namespace": {
+      "soc2": "Type II",
+      "source": "https://trust.namespace.so/"
+    },
+    "starsling": {
+      "soc2": "In progress",
+      "note": "ISO 27001 is also in progress.",
+      "source": "https://docs.starsling.dev/security/compliance"
+    },
+    "ubicloud": {
+      "soc2": "Type II",
+      "source": "https://www.ubicloud.com/docs/security/overview"
+    },
+    "warpbuild": {
+      "soc2": "Type II",
+      "source": "https://trust.warpbuild.com/"
+    }
+  },
+  "runners": [
+    {
+      "provider": "github",
+      "name": "GitHub",
+      "label": "ubuntu-24.04",
+      "arch": "x64",
+      "price_per_minute": 0.012,
+      "billing": {
+        "increment_seconds": 60
+      },
+      "pricing_caveat": "Free on public repos. This is GitHub's 4-core larger runner rate, which needs a GitHub Team ($4 per user a month) or Enterprise Cloud plan.",
+      "enabled": true,
+      "notes": "Baseline. 4 vCPU / 16 GB on public repos, where it's free; priced at GitHub's 4-core larger runner rate, the paid equivalent.",
+      "pricing_source": "https://docs.github.com/en/billing/reference/actions-runner-pricing"
+    },
+    {
+      "provider": "quietrobot",
+      "name": "Quiet Robot Performance",
+      "label": "quietrobot-performance-4cpu",
+      "arch": "x64",
+      "price_per_minute": 0.0072,
+      "billing": {
+        "increment_seconds": 1
+      },
+      "enabled": true,
+      "notes": "4 vCPU / 16 GB, Performance CPUs, 16 GB disk, a single-use VM per job.",
+      "pricing_source": "https://quietrobot.ai/pricing"
+    },
+    {
+      "provider": "quietrobot",
+      "name": "Quiet Robot Standard",
+      "label": "quietrobot-4cpu",
+      "arch": "x64",
+      "price_per_minute": 0.003,
+      "billing": {
+        "increment_seconds": 1
+      },
+      "enabled": true,
+      "notes": "4 vCPU / 8 GB, shared Standard CPUs, 16 GB disk, a single-use VM per job.",
+      "pricing_source": "https://quietrobot.ai/pricing"
+    }
+  ]
+}

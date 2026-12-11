@@ -1,0 +1,30 @@
+# Started by the bench-buildkite job in .github/workflows/benchmark.yml, which
+# passes RUNNER_SPEC and BENCH_QUEUE as build environment variables.
+steps:
+  - key: bench
+    label: ":stopwatch: Benchmark"
+    if: build.env("RUNNER_SPEC") != null
+    command: .buildkite/bench.sh
+    agents:
+      queue: "${BENCH_QUEUE}"
+    artifact_paths: result.json
+    timeout_in_minutes: 30
+  # Like the Actions docker-cold and docker-cached jobs: the cached build runs on a fresh agent.
+  - key: docker-cold
+    label: ":docker: Docker build, no cache"
+    if: build.env("RUNNER_SPEC") != null && build.env("BENCH_DOCKER") != "0"
+    command: .buildkite/docker.sh cold
+    agents:
+      queue: "${BENCH_QUEUE}"
+    artifact_paths: docker-out/docker-cold.json
+    timeout_in_minutes: 20
+  - key: docker-cached
+    label: ":docker: Docker build, cached"
+    if: build.env("RUNNER_SPEC") != null && build.env("BENCH_DOCKER") != "0"
+    depends_on: docker-cold
+    allow_dependency_failure: true
+    command: .buildkite/docker.sh cached
+    agents:
+      queue: "${BENCH_QUEUE}"
+    artifact_paths: docker-out/docker.json
+    timeout_in_minutes: 20

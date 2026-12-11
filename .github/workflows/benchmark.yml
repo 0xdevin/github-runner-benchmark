@@ -1,0 +1,459 @@
+name: Benchmark
+
+on:
+  # Started by pushing this branch; providers.json holds only the runners compared here.
+  push:
+    branches: ["run/runnersbench*"]
+  workflow_dispatch:
+    inputs:
+      providers:
+        description: Comma-separated providers to run, e.g. "github,depot". Leave blank for every enabled runner.
+        required: false
+        default: ""
+      platforms:
+        description: Comma-separated platforms to run (x64, arm64, macos). Leave blank for all.
+        required: false
+        default: ""
+      repetitions:
+        description: Number of times to run each runner
+        required: false
+        default: "3"
+      force:
+        description: Re-run runners that already have results for the current benchmark version
+        type: boolean
+        default: false
+      benchmarks:
+        description: >-
+          Comma-separated benchmarks to re-run on runners that have results, keeping the rest of their results,
+          e.g. "download" or "disk,fsync". One of apt_install, cpu_single, cpu_multi, memory, disk, fsync,
+          download, compile_redis, posthog_lint, posthog_typecheck, zod_test, cache, docker. Leave blank to run everything.
+        required: false
+        default: ""
+  schedule:
+    - cron: "17 6 * * 1"
+    # Re-runs Celesto and Checklane every day; the setup step below picks it out by this exact cron string.
+    - cron: "41 5 * * *"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: benchmark
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      github: ${{ steps.matrix.outputs.github }}
+      buildkite: ${{ steps.matrix.outputs.buildkite }}
+      circleci: ${{ steps.matrix.outputs.circleci }}
+      docker: ${{ steps.matrix.outputs.docker }}
+      any: ${{ steps.matrix.outputs.any }}
+      only: ${{ steps.matrix.outputs.only }}
+      cache: ${{ steps.matrix.outputs.cache }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: matrix
+        env:
+          PROVIDERS: ${{ github.event.schedule == '41 5 * * *' && 'celesto,checklane' || inputs.providers }}
+          PLATFORMS: ${{ inputs.platforms }}
+          REPETITIONS: ${{ inputs.repetitions || '3' }}
+          FORCE: ${{ github.event.schedule == '41 5 * * *' || inputs.force }}
+          BENCHMARKS: ${{ inputs.benchmarks }}
+        run: |
+          version=$(cat bench/VERSION)
+          only=$(jq -rn --arg s "$BENCHMARKS" '$s | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")) | unique | join(",")')
+          for key in ${only//,/ }; do
+            case " apt_install cpu_single cpu_multi memory disk fsync download compile_redis posthog_lint posthog_typecheck zod_test cache docker " in
+              *" $key "*) ;;
+              *) echo "::error::Unknown benchmark: $key"; exit 1 ;;
+            esac
+          done
+          # A partial run updates stored results, so it needs them even with force.
+          stored='[]'
+          if { [ -n "$only" ] || [ "$FORCE" != true ]; } && git fetch -q --depth 1 origin gh-pages; then
+            stored=$(git ls-tree --name-only FETCH_HEAD "results/v$version/" | sed 's#.*/##; s#\.json$##' | jq -R . | jq -sc .)
+          fi
+          matrix=$(jq -c --arg providers "$PROVIDERS" --arg platforms "$PLATFORMS" --argjson reps "$REPETITIONS" --argjson stored "$stored" --arg only "$only" '
+            ($providers | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $wanted
+            | ($platforms | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $wanted_platforms
+            | {include: [
+                .runners[]
+                | select(.enabled)
+                | select(($wanted | length) == 0 or (.provider | IN($wanted[])))
+                | select(($wanted_platforms | length) == 0 or ((if .os == "macos" then "macos" else .arch end) | IN($wanted_platforms[])))
+                # Labels may contain slashes, which artifact and file names do not allow.
+                | (.label | gsub("/"; "-")) as $slug
+                # A full run skips runners with stored results; a partial run only updates them.
+                | select(($slug | IN($stored[])) == ($only != ""))
+                | . as $runner
+                | range(1; $reps + 1)
+                | $runner + {rep: ., slug: $slug}
+              ]}' providers.json)
+          if [ -n "$only" ]; then
+            echo "Re-running $only on runners with results at version $version, keeping their other results." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$stored" != '[]' ]; then
+            echo "Already benchmarked at version $version (run with force to repeat): $(jq -r 'join(", ")' <<<"$stored")" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$(jq '.include | length' <<<"$matrix")" -eq 0 ]; then
+            echo "::notice::Nothing to benchmark for version $version"
+          fi
+          wants() { [ -z "$only" ] || [[ ",$only," == *",$1,"* ]]; }
+          jq . <<<"$matrix"
+          {
+            echo "any=$(jq '.include | length > 0' <<<"$matrix")"
+            echo "only=$only"
+            echo "cache=$(wants cache && echo true || echo false)"
+            echo "github=$(jq -c '{include: [.include[] | select((has("buildkite") or has("circleci")) | not)]}' <<<"$matrix")"
+            echo "buildkite=$(jq -c '{include: [.include[] | select(has("buildkite"))]}' <<<"$matrix")"
+            echo "circleci=$(jq -c '{include: [.include[] | select(has("circleci"))]}' <<<"$matrix")"
+            # GitHub's macOS runners have no Docker.
+            if wants docker; then
+              echo "docker=$(jq -c '{include: [.include[] | select((has("buildkite") or has("circleci") or .os == "macos" or .docker == false) | not)]}' <<<"$matrix")"
+            else
+              echo 'docker={"include":[]}'
+            fi
+          } >> "$GITHUB_OUTPUT"
+
+  bench:
+    needs: setup
+    if: ${{ fromJSON(needs.setup.outputs.github).include[0] }}
+    # analyze.py matches this name against the GitHub API to get queue times.
+    name: ${{ matrix.label }} (${{ matrix.rep }})
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.github) }}
+    env:
+      CACHE_KEY: bench-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slug }}-${{ matrix.rep }}
+      BENCH_ONLY: ${{ needs.setup.outputs.only }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # Cache steps can fail without stopping the job; run.py records the missing result as an error.
+      - name: Generate cache data
+        if: ${{ needs.setup.outputs.cache == 'true' }}
+        continue-on-error: true
+        run: |
+          echo "CACHE_DIR=$RUNNER_TEMP/cache-bench" >> "$GITHUB_ENV"
+          python bench/cache.py generate "$RUNNER_TEMP/cache-bench"
+      - name: Cache save
+        if: ${{ needs.setup.outputs.cache == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: ${{ env.CACHE_KEY }}
+      - name: Clear cache data
+        if: ${{ needs.setup.outputs.cache == 'true' }}
+        continue-on-error: true
+        run: python bench/cache.py saved "$CACHE_DIR"
+      - name: Cache restore
+        id: restore
+        if: ${{ needs.setup.outputs.cache == 'true' }}
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CACHE_DIR }}
+          key: ${{ env.CACHE_KEY }}
+      - name: Check restored data
+        if: ${{ needs.setup.outputs.cache == 'true' }}
+        continue-on-error: true
+        run: python bench/cache.py restored "$CACHE_DIR" "${{ steps.restore.outputs.cache-hit }}"
+      - name: Benchmark
+        env:
+          RUNNER_SPEC: ${{ toJSON(matrix) }}
+        run: python bench/run.py --output "$RUNNER_TEMP/result.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ matrix.slug }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/result.json
+          if-no-files-found: error
+      - name: Delete the cache
+        if: ${{ always() && needs.setup.outputs.cache == 'true' }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python bench/cache.py delete "$CACHE_KEY"
+
+  bench-buildkite:
+    needs: setup
+    if: ${{ fromJSON(needs.setup.outputs.buildkite).include[0] }}
+    name: ${{ matrix.label }} (${{ matrix.rep }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.buildkite) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Benchmark on Buildkite
+        env:
+          RUNNER_SPEC: ${{ toJSON(matrix) }}
+          BUILDKITE_API_TOKEN: ${{ secrets.BUILDKITE_API_TOKEN }}
+          BENCH_ONLY: ${{ needs.setup.outputs.only }}
+        run: python3 bench/buildkite.py --output "$RUNNER_TEMP/result.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ matrix.slug }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/result.json
+          if-no-files-found: error
+
+  bench-circleci:
+    needs: setup
+    if: ${{ fromJSON(needs.setup.outputs.circleci).include[0] }}
+    name: ${{ matrix.label }} (${{ matrix.rep }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.circleci) }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Benchmark on CircleCI
+        env:
+          RUNNER_SPEC: ${{ toJSON(matrix) }}
+          CIRCLECI_API_TOKEN: ${{ secrets.CIRCLECI_API_TOKEN }}
+          BENCH_ONLY: ${{ needs.setup.outputs.only }}
+        run: python3 bench/circleci.py --output "$RUNNER_TEMP/result.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: result-${{ matrix.slug }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/result.json
+          if-no-files-found: error
+
+  # Plausible Analytics' production image, built cold and then rebuilt after a source edit.
+  # The cold and cached Docker builds run in separate jobs, so the cached build starts on a fresh runner
+  # and providers that keep builder state between jobs save it when the first job ends.
+  docker-cold:
+    needs: setup
+    if: ${{ fromJSON(needs.setup.outputs.docker).include[0] }}
+    name: docker cold ${{ matrix.label }} (${{ matrix.rep }})
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 30
+    # Depot authenticates with an OIDC token from GitHub.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.docker) }}
+    env:
+      DOCKER_SCOPE: docker-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slug }}-${{ matrix.rep }}
+      DOCKER_CACHE: ${{ matrix.docker_cache || 'gha' }}
+      DOCKER_CACHE_URL: ${{ matrix.docker_cache_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # Each provider's own way of keeping Docker layers between jobs (docker_cache in providers.json);
+      # the rest use the GitHub Actions cache, which most providers serve from their own storage.
+      - name: Set up Docker Buildx
+        if: ${{ !matrix.docker_cache }}
+        uses: docker/setup-buildx-action@v4
+      - name: Expose the Actions cache to Docker
+        if: ${{ !matrix.docker_cache }}
+        uses: crazy-max/ghaction-github-runtime@v4
+      - name: Set up Docker builder (Blacksmith)
+        if: ${{ matrix.docker_cache == 'blacksmith' }}
+        uses: useblacksmith/setup-docker-builder@v2
+        with:
+          cache-key: ${{ env.DOCKER_SCOPE }}
+      - name: Set up Docker builder (FlameWill)
+        if: ${{ matrix.docker_cache == 'flamewill' }}
+        uses: flamewill/setup-docker-builder@v1
+        with:
+          cache-key: ${{ env.DOCKER_SCOPE }}
+      - name: Set up Docker builder (Depot)
+        if: ${{ matrix.docker_cache == 'depot' }}
+        uses: depot/use-action@v1
+        with:
+          project: ${{ matrix.depot_project }}
+      # Namespace runners already point Docker at Namespace's remote builders, and Groundbox keeps the
+      # default builder's layers between jobs, so neither sets up a builder.
+      - name: Cold build
+        continue-on-error: true
+        env:
+          BENCH_SLUG: ${{ matrix.slug }}
+          BENCH_REP: ${{ matrix.rep }}
+        run: python bench/docker.py cold "$DOCKER_SCOPE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docker-cold-${{ matrix.slug }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/docker-cold.json
+
+  docker-cached:
+    needs: [setup, docker-cold]
+    if: ${{ !cancelled() && fromJSON(needs.setup.outputs.docker).include[0] }}
+    name: docker cached ${{ matrix.label }} (${{ matrix.rep }})
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 30
+    # Depot authenticates with an OIDC token from GitHub.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.setup.outputs.docker) }}
+    env:
+      DOCKER_SCOPE: docker-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.slug }}-${{ matrix.rep }}
+      DOCKER_CACHE: ${{ matrix.docker_cache || 'gha' }}
+      DOCKER_CACHE_URL: ${{ matrix.docker_cache_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@v5
+      # Each provider's own way of keeping Docker layers between jobs (docker_cache in providers.json);
+      # the rest use the GitHub Actions cache, which most providers serve from their own storage.
+      - name: Set up Docker Buildx
+        if: ${{ !matrix.docker_cache }}
+        uses: docker/setup-buildx-action@v4
+      - name: Expose the Actions cache to Docker
+        if: ${{ !matrix.docker_cache }}
+        uses: crazy-max/ghaction-github-runtime@v4
+      - name: Set up Docker builder (Blacksmith)
+        if: ${{ matrix.docker_cache == 'blacksmith' }}
+        uses: useblacksmith/setup-docker-builder@v2
+        with:
+          cache-key: ${{ env.DOCKER_SCOPE }}
+      - name: Set up Docker builder (FlameWill)
+        if: ${{ matrix.docker_cache == 'flamewill' }}
+        uses: flamewill/setup-docker-builder@v1
+        with:
+          cache-key: ${{ env.DOCKER_SCOPE }}
+      - name: Set up Docker builder (Depot)
+        if: ${{ matrix.docker_cache == 'depot' }}
+        uses: depot/use-action@v1
+        with:
+          project: ${{ matrix.depot_project }}
+      # Namespace runners already point Docker at Namespace's remote builders, and Groundbox keeps the
+      # default builder's layers between jobs, so neither sets up a builder.
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          name: docker-cold-${{ matrix.slug }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/cold
+      - name: Cached build
+        env:
+          BENCH_SLUG: ${{ matrix.slug }}
+          BENCH_REP: ${{ matrix.rep }}
+        run: python bench/docker.py cached "$DOCKER_SCOPE" "$RUNNER_TEMP/cold/docker-cold.json"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: docker-${{ matrix.slug }}-${{ matrix.rep }}
+          path: ${{ runner.temp }}/docker.json
+
+  # timeout-minutes doesn't count the time a job waits for a runner, so a provider that stops picking up
+  # jobs would otherwise hold this run, and every run queued behind it, for up to a day.
+  watchdog:
+    needs: setup
+    if: ${{ needs.setup.outputs.any == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 200
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the run if it takes too long
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIMIT_MINUTES: 180
+        run: |
+          attempt="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          started=$(gh api "$attempt" --jq '.run_started_at | fromdate')
+          open=""
+          while true; do
+            if jobs=$(gh api --paginate "$attempt/jobs?per_page=50" \
+                --jq '.jobs[] | select(.status != "completed" and .name != "watchdog" and .name != "analyze") | "\(.name): \(.status)"'); then
+              open=$jobs
+              [ -z "$open" ] && exit 0
+            fi
+            if [ $(( $(date +%s) - started )) -ge $(( LIMIT_MINUTES * 60 )) ]; then
+              echo "::error::Cancelled the run after $LIMIT_MINUTES minutes. Still unfinished:%0A${open//$'\n'/%0A}"
+              gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+              exit 1
+            fi
+            sleep 60
+          done
+
+  analyze:
+    needs: [setup, bench, bench-buildkite, bench-circleci, docker-cached]
+    if: ${{ !cancelled() && needs.setup.outputs.any == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      # Docker layers are shared between jobs by digest, so they can only be removed once every job is done.
+      - name: Delete Docker build caches
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for prefix in buildkit-blob- index-docker-; do
+            gh cache list --repo "$GITHUB_REPOSITORY" --key "$prefix" --limit 1000 --json id --jq '.[].id' |
+              xargs -r -n1 gh cache delete --repo "$GITHUB_REPOSITORY"
+          done
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: jdx/mise-action@v5
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: result-*
+          path: results
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: docker-*
+          path: docker
+      - name: Add the Docker builds to the results
+        run: python bench/docker.py merge docker results
+      - uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: pages
+      - name: Merge into the stored results
+        if: ${{ needs.setup.outputs.only }}
+        env:
+          ONLY: ${{ needs.setup.outputs.only }}
+        run: python scripts/partial.py "$ONLY" "pages/results/v$(cat bench/VERSION)" results
+      - name: Analyze
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python analyze/analyze.py --job-timing --json combined/results.json --summary combined/data.json \
+            --markdown combined/report.md results
+          cat combined/report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: combined-results
+          path: combined/
+          retention-days: 90
+      - name: Publish to GitHub Pages
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          scripts/publish.sh combined/results.json pages
+          cd pages
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Publish results from run ${GITHUB_RUN_ID}"
+          git push -q
+          echo "Published to https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/" >> "$GITHUB_STEP_SUMMARY"
+      - name: Update the README's provider table
+        if: ${{ github.ref == 'refs/heads/main' }}
+        run: |
+          python scripts/readme.py pages/data.json README.md
+          if ! git diff --quiet README.md; then
+            # The rebase also needs an identity when main moved during the run.
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -q -m "Update README providers from run ${GITHUB_RUN_ID}" README.md
+            git pull -q --rebase origin main
+            git push -q origin HEAD:main
+          fi
