@@ -6,6 +6,7 @@ failure is recorded as {"error": ...} instead of aborting the whole run.
 """
 
 import argparse
+import glob
 import json
 import math
 import os
@@ -264,10 +265,44 @@ def bench_package_install():
                 raise CommandError(f"package install timed out after {PACKAGE_INSTALL_TIMEOUT}s")
             raise
 
+    if SUDO and subprocess.run(["sudo", "-n", "true"], stdin=subprocess.DEVNULL, capture_output=True).returncode != 0:
+        # A runner without root (Quiet Robot's, unless its connection allows sudo) can't install. Unpack the same
+        # Ubuntu packages into a folder instead, so the CPU, memory and disk tests still run with the same tools.
+        # That isn't an install, so it isn't timed as one.
+        unprivileged_tools(deadline)
+        return {"skipped": "no root on this runner: the tools were unpacked, not installed",
+                "unpack_seconds": time.monotonic() - start}
     apt("update", "-qq")
     update = time.monotonic() - start
     apt("install", "-y", "-qq", *APT_PACKAGES)
     return {"manager": "apt", "update_seconds": update, "seconds": time.monotonic() - start}
+
+
+def unprivileged_tools(deadline):
+    """Downloads sysbench and fio with the libraries the system lacks and unpacks them under ~/.bench-tools."""
+    root = os.path.expanduser("~/.bench-tools")
+    state = os.path.join(root, "apt")
+    for d in ("lists/partial", "archives/partial"):
+        os.makedirs(os.path.join(state, d), exist_ok=True)
+    opts = ["-o", f"Dir::State::Lists={state}/lists", "-o", f"Dir::Cache={state}", "-o", f"Dir::Cache::archives={state}/archives",
+            "-o", "Debug::NoLocking=1"]
+    left = lambda: max(1, math.ceil(deadline - time.monotonic()))
+    sh(["timeout", "-k", "10", str(left()), "apt-get", *opts, "update", "-qq"])
+    sh(["timeout", "-k", "10", str(left()), "env", "DEBIAN_FRONTEND=noninteractive", "apt-get", *opts,
+        "install", "-y", "-qq", "--download-only", "--no-install-recommends", "sysbench", "fio"])
+    debs = [os.path.join(state, "archives", f) for f in os.listdir(os.path.join(state, "archives")) if f.endswith(".deb")]
+    for deb in debs:
+        sh(["dpkg-deb", "-x", deb, root])
+    libs = [d for d in glob.glob(os.path.join(root, "usr/lib/*-linux-gnu")) + glob.glob(os.path.join(root, "usr/lib/*-linux-gnu/*"))
+            if os.path.isdir(d)] + [os.path.join(root, "usr/lib")]
+    os.environ["PATH"] = os.path.join(root, "usr/bin") + os.pathsep + os.environ["PATH"]
+    os.environ["LD_LIBRARY_PATH"] = os.pathsep.join([*libs, *filter(None, [os.environ.get("LD_LIBRARY_PATH")])])
+    # fio loads its I/O engines from the folder it was built with; point it at the unpacked one.
+    engines = glob.glob(os.path.join(root, "usr/lib/*-linux-gnu/fio"))
+    if engines:
+        os.environ["FIO_EXT_ENG_DIR"] = engines[0]
+    for tool in ("sysbench", "fio"):
+        sh([tool, "--version"])
 
 
 def bench_sysbench_cpu(threads, duration=DURATION):

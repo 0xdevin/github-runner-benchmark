@@ -125,6 +125,58 @@
       "enabled": true,
       "notes": "4 vCPU / 8 GB, shared Standard CPUs, 16 GB disk, a single-use VM per job.",
       "pricing_source": "https://quietrobot.ai/pricing"
+    },
+    {
+      "provider": "quietrobot",
+      "name": "Quiet Robot Standard",
+      "label": "quietrobot-2cpu",
+      "arch": "x64",
+      "price_per_minute": 0.0015,
+      "billing": {
+        "increment_seconds": 1
+      },
+      "enabled": true,
+      "notes": "2 vCPU / 4 GB, shared Standard CPUs, 16 GB disk, a single-use VM per job.",
+      "pricing_source": "https://quietrobot.ai/pricing"
+    },
+    {
+      "provider": "quietrobot",
+      "name": "Quiet Robot Standard",
+      "label": "quietrobot-8cpu",
+      "arch": "x64",
+      "price_per_minute": 0.006,
+      "billing": {
+        "increment_seconds": 1
+      },
+      "enabled": true,
+      "notes": "8 vCPU / 16 GB, shared Standard CPUs, 16 GB disk, a single-use VM per job.",
+      "pricing_source": "https://quietrobot.ai/pricing"
+    },
+    {
+      "provider": "quietrobot",
+      "name": "Quiet Robot Performance",
+      "label": "quietrobot-performance-2cpu",
+      "arch": "x64",
+      "price_per_minute": 0.0036,
+      "billing": {
+        "increment_seconds": 1
+      },
+      "enabled": true,
+      "notes": "2 vCPU / 8 GB, Performance CPUs, 16 GB disk, a single-use VM per job.",
+      "pricing_source": "https://quietrobot.ai/pricing"
+    },
+    {
+      "provider": "quietrobot",
+      "name": "Quiet Robot Performance",
+      "label": "quietrobot-performance-8cpu",
+      "arch": "x64",
+      "price_per_minute": 0.0144,
+      "billing": {
+        "increment_seconds": 1
+      },
+      "enabled": true,
+      "notes": "8 vCPU / 32 GB, Performance CPUs, 16 GB disk, a single-use VM per job.",
+      "pricing_source": "https://quietrobot.ai/pricing"
     }
   ]
 }
