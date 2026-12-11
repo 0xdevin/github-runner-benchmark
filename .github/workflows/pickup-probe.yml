@@ -1,0 +1,14 @@
+name: Pickup probe
+# Fails on purpose, so the runner's VM is kept and its logs can be read.
+on:
+  push:
+    branches: ["run/pickup-probe"]
+    paths: [".github/workflows/pickup-probe.yml"]
+jobs:
+  probe:
+    strategy:
+      matrix:
+        runs_on: [quietrobot, quietrobot-performance-4cpu]
+    runs-on: ${{ matrix.runs_on }}
+    steps:
+      - run: date -u +%FT%T.%3NZ; exit 1
