@@ -1,5 +1,6 @@
 name: Pickup probe
-# Fails on purpose, so the runner's VM is kept and its logs can be read.
+# Prints the runner's own start log (its _diag folder), to see where the time
+# between the runner starting and the job starting goes.
 on:
   push:
     branches: ["run/pickup-probe"]
@@ -11,4 +12,11 @@ jobs:
         runs_on: [quietrobot, quietrobot-performance-4cpu]
     runs-on: ${{ matrix.runs_on }}
     steps:
-      - run: date -u +%FT%T.%3NZ; exit 1
+      - name: Runner start log
+        run: |
+          date -u +%FT%T.%3NZ; nproc; cat /proc/uptime
+          d="$(dirname "$(dirname "$(readlink -f /proc/$PPID/exe 2>/dev/null || echo .)")")"
+          for f in "$HOME"/actions-runner/_diag/Runner_*.log "$HOME"/actions-runner/_diag/Worker_*.log; do
+            echo "=== $f"; head -c 300000 "$f" | grep -E '^\[[0-9-]+ [0-9:]+Z' | awk '{print substr($0,1,220)}' | head -400
+          done
+          ps -eo pid,lstart,etimes,args --sort=start_time | grep -iE 'Runner\.|qr-runner|dotnet' | grep -v grep
