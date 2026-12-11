@@ -1,0 +1,74 @@
+name: Docker on runners
+
+# Does Docker work in a job on runs-on: quietrobot? A build, a run, Compose with a published port, and,
+# for information only, a service container and a container job. Started by pushing this branch.
+on:
+  push:
+    branches: ["run/docker-prod"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  steps:
+    name: Docker in steps (${{ matrix.label }})
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [quietrobot, quietrobot-performance, quietrobot-4cpu]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image and Docker
+        run: |
+          cat /etc/qr-image/image.json 2>/dev/null | head -c 400; echo
+          docker version
+          docker info --format 'server {{.ServerVersion}}, driver {{.Driver}}, rootless {{.SecurityOptions}}'
+          docker buildx version
+          docker compose version
+      - name: Pull and run from Docker Hub
+        run: |
+          start=$(date +%s)
+          docker run --rm hello-world
+          docker run --rm alpine:3.20 sh -c 'echo alpine ok; wget -qO- https://api.github.com/zen'
+          echo "pull and run: $(( $(date +%s) - start )) s"
+      - name: Build an image
+        run: |
+          start=$(date +%s)
+          docker build -t qr-probe:1 probe/docker
+          docker run --rm qr-probe:1
+          echo "build and run: $(( $(date +%s) - start )) s"
+      - name: Buildx with a cache folder
+        run: |
+          docker buildx build --load -t qr-probe:2 --cache-to type=local,dest=/tmp/bx --cache-from type=local,src=/tmp/bx probe/docker
+          docker run --rm qr-probe:2
+      - name: Compose with a published port
+        run: |
+          docker compose -f probe/docker/compose.yml up -d --wait
+          for i in $(seq 1 20); do curl -fsS http://127.0.0.1:8080/ && break; sleep 1; done
+          curl -fsS http://127.0.0.1:8080/ | grep -q "Welcome to nginx"
+          docker compose -f probe/docker/compose.yml down
+
+  service:
+    name: Service container (information only)
+    runs-on: quietrobot
+    timeout-minutes: 15
+    continue-on-error: true
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - run: |
+          for i in $(seq 1 20); do (exec 3<>/dev/tcp/127.0.0.1/6379 && printf 'PING\r\n' >&3 && head -c 7 <&3) && break; sleep 1; done
+
+  container:
+    name: Container job (information only)
+    runs-on: quietrobot
+    timeout-minutes: 15
+    continue-on-error: true
+    container: alpine:3.20
+    steps:
+      - run: cat /etc/alpine-release
