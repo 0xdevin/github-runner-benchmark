@@ -32,8 +32,19 @@ jobs:
         run: |
           start=$(date +%s)
           docker run --rm hello-world
-          docker run --rm alpine:3.20 sh -c 'echo alpine ok; wget -qO- https://api.github.com/zen'
+          docker run --rm alpine:3.20 echo alpine ok
           echo "pull and run: $(( $(date +%s) - start )) s"
+      - name: The network inside a container (each line on its own)
+        run: |
+          set +e
+          docker run --rm alpine:3.20 sh -c 'env | grep -i _proxy | sed "s/=.*@/=***@/"'
+          echo "--- busybox wget, http";  docker run --rm alpine:3.20 wget -qO- http://api.github.com/zen; echo " exit=$?"
+          echo "--- busybox wget, https"; docker run --rm alpine:3.20 wget -qO- https://api.github.com/zen; echo " exit=$?"
+          echo "--- curl, https";         docker run --rm curlimages/curl:8.11.1 -fsS https://api.github.com/zen; echo " exit=$?"
+          echo "--- apk add";             docker run --rm alpine:3.20 sh -c 'apk add --no-cache curl >/dev/null && curl -fsS https://api.github.com/zen'; echo " exit=$?"
+          echo "--- python pip";          docker run --rm python:3.12-alpine pip download -q --no-deps -d /tmp requests; echo " exit=$?"
+          echo "--- node npm";            docker run --rm node:22-alpine npm view left-pad version; echo " exit=$?"
+          echo "--- no proxy env";        docker run --rm -e HTTPS_PROXY= -e https_proxy= curlimages/curl:8.11.1 -fsS -m 10 https://api.github.com/zen; echo " exit=$?"
       - name: Build an image
         run: |
           start=$(date +%s)
