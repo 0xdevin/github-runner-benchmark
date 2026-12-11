@@ -1,9 +1,9 @@
 {
   "meta": {
-    "runs": 1,
-    "jobs": 4,
+    "runs": 2,
+    "jobs": 8,
     "first": "2026-12-10T06:54:03Z",
-    "last": "2026-12-10T06:54:03Z",
+    "last": "2026-12-11T06:21:39Z",
     "hours_utc": [
       6
     ]
@@ -106,6 +106,46 @@
         "memory_gb": [
           15.6
         ]
+      },
+      "quietrobot-2cpu": {
+        "jobs": 1,
+        "ok": 0,
+        "failed": 1,
+        "unsupported": 0,
+        "wait_s": null,
+        "run_s": null,
+        "total_s": null,
+        "work_s": null,
+        "main_step_s": null,
+        "install_s": null,
+        "cost_usd": null,
+        "cost_sources": [],
+        "v8_runs_per_s": null,
+        "cpu_models": [
+          "?"
+        ],
+        "nproc": [],
+        "memory_gb": []
+      },
+      "quietrobot-performance-4cpu": {
+        "jobs": 1,
+        "ok": 0,
+        "failed": 1,
+        "unsupported": 0,
+        "wait_s": null,
+        "run_s": null,
+        "total_s": null,
+        "work_s": null,
+        "main_step_s": null,
+        "install_s": null,
+        "cost_usd": null,
+        "cost_sources": [],
+        "v8_runs_per_s": null,
+        "cpu_models": [
+          "?"
+        ],
+        "nproc": [],
+        "memory_gb": []
       }
     },
     "small-test": {
@@ -225,6 +265,46 @@
         "memory_gb": [
           15.6
         ]
+      },
+      "quietrobot-2cpu": {
+        "jobs": 1,
+        "ok": 0,
+        "failed": 1,
+        "unsupported": 0,
+        "wait_s": null,
+        "run_s": null,
+        "total_s": null,
+        "work_s": null,
+        "main_step_s": null,
+        "install_s": null,
+        "cost_usd": null,
+        "cost_sources": [],
+        "v8_runs_per_s": null,
+        "cpu_models": [
+          "?"
+        ],
+        "nproc": [],
+        "memory_gb": []
+      },
+      "quietrobot-performance-4cpu": {
+        "jobs": 1,
+        "ok": 0,
+        "failed": 1,
+        "unsupported": 0,
+        "wait_s": null,
+        "run_s": null,
+        "total_s": null,
+        "work_s": null,
+        "main_step_s": null,
+        "install_s": null,
+        "cost_usd": null,
+        "cost_sources": [],
+        "v8_runs_per_s": null,
+        "cpu_models": [
+          "?"
+        ],
+        "nproc": [],
+        "memory_gb": []
       }
     }
   }
